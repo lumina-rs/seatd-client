@@ -1,0 +1,24 @@
+[package]
+name = "seatd-client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lumina-rs/seatd-client"
+description = "A pure-Rust client for seatd's seat-management protocol: open a seat, take device fds, follow session switches. No C library, no unsafe."
+keywords = ["seatd", "libseat", "drm", "evdev", "seat"]
+categories = ["os::unix-apis", "api-bindings"]
+exclude = [".github/"]
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "net", "event"] }
+
+[lints.rust]
+# The whole protocol is byte parsing over a Unix socket; rustix hands over
+# received fds as OwnedFd, so nothing here needs unsafe and nothing may add it.
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
