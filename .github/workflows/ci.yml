@@ -14,8 +14,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable && rustup default stable
+      - uses: dtolnay/rust-toolchain@stable
+      # cache-on-failure: the save step is skipped by default when a job
+      # fails, so a cold build that then trips a lint is thrown away and the
+      # next push starts cold again. Every step after the build can fail.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo doc --no-deps
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # Prebuilt binaries: `cargo install` builds from source on every cache
+      # miss and the tool then rides along in every cache entry it hits.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+      - run: cargo deny check
+      # Separate --db: cargo-audit's git can't reuse the advisory-db clone
+      # cargo-deny (gix) just made at the shared default path.
+      - run: cargo audit --db "$RUNNER_TEMP/advisory-db"
