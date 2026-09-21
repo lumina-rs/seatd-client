@@ -308,9 +308,9 @@ fn server_hangup_is_disconnected() {
         // Drop the server end without answering.
     });
     let mut seat = Seat::from_stream(client).unwrap();
-    server.join().unwrap();
     assert!(matches!(seat.switch_session(1), Err(Error::Disconnected)));
     assert!(matches!(seat.dispatch(None), Err(Error::Disconnected)));
+    server.join().unwrap();
 }
 
 #[test]

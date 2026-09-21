@@ -354,9 +354,13 @@ impl Seat {
         let mut queued = self.drain_background()?;
         if queued > 0 {
             // Something was already waiting; read the rest without blocking
-            // so a caller that only polls the fd sees everything now.
-            if self.fill(Some(Duration::ZERO))? {
-                queued += self.drain_background()?;
+            // so a caller that only polls the fd sees everything now. A
+            // hangup found here is reported by the next call, after the
+            // events that arrived before it have been handed over.
+            match self.fill(Some(Duration::ZERO)) {
+                Ok(true) => queued += self.drain_background()?,
+                Ok(false) | Err(Error::Disconnected) => {}
+                Err(e) => return Err(e),
             }
             return Ok(queued);
         }
