@@ -1,3 +1,7 @@
+[alias]
+# CI's all-targets clippy gate (called by ci.yml so local and CI cannot drift).
+lint = "clippy --all-targets -- -D warnings"
+
 # A version published less than a week ago is not resolved to. Cargo.lock is
 # not tracked here, so a fresh checkout (every CI run among them) resolves the
 # newest version of each dependency; the week gives a compromised release time
