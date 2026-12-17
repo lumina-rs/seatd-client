@@ -10,6 +10,7 @@ keywords = ["seatd", "libseat", "drm", "evdev", "seat"]
 categories = ["os::unix-apis", "api-bindings"]
 # Keep CI, agent instructions, and supply-chain config out of the crates.io tarball.
 exclude = [
+    ".cargo/",
     ".claude/",
     ".github/",
     "AGENTS.md",

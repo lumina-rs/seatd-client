@@ -1,0 +1,12 @@
+# A version published less than a week ago is not resolved to. Cargo.lock is
+# not tracked here, so a fresh checkout (every CI run among them) resolves the
+# newest version of each dependency; the week gives a compromised release time
+# to be noticed and yanked before it is built. Versions already in a lockfile
+# are kept. To take a newer one on purpose, a security fix for instance:
+#
+#   CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update <crate> --precise <version>
+#
+# Cargo respects this from 1.100. An older one resolves as it always did, and
+# the releases just before 1.100 say so in a warning on every command.
+[registry]
+global-min-publish-age = "7 days"
