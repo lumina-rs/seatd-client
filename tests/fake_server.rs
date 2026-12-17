@@ -13,6 +13,7 @@ use std::error::Error as _;
 use std::io::{self, IoSlice, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -430,12 +431,31 @@ fn oversized_or_unknown_header_is_rejected_without_waiting_for_payload() {
 #[test]
 fn unexpected_fd_is_rejected_and_not_leaked() {
     let (extra, _keep) = UnixStream::pair().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
     let (client, server) = scripted(move |mut s| {
         s.handshake();
+        // Wait until the client finishes `from_stream`: on Linux, `recvmsg` can
+        // coalesce a non-ancillary write with a following SCM_RIGHTS sendmsg,
+        // which would reject the stray fd during handshake instead of dispatch.
+        ready_rx.recv().unwrap();
         s.send_with_fd(SERVER_ENABLE_SEAT, &[], &extra);
     });
     let mut seat = Seat::from_stream(client).unwrap();
+    ready_tx.send(()).unwrap();
     assert!(matches!(seat.dispatch(None), Err(Error::Protocol(_))));
+    server.join().unwrap();
+}
+
+#[test]
+fn unexpected_fd_on_non_device_reply_is_rejected() {
+    let (extra, _keep) = UnixStream::pair().unwrap();
+    let (client, server) = scripted(move |mut s| {
+        s.handshake();
+        s.expect(CLIENT_SWITCH_SESSION, &1i32.to_ne_bytes());
+        s.send_with_fd(SERVER_SESSION_SWITCHED, &[], &extra);
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    assert!(matches!(seat.switch_session(1), Err(Error::Protocol(_))));
     server.join().unwrap();
 }
 
@@ -560,18 +580,22 @@ fn max_length_255_byte_path_is_accepted() {
 
 #[test]
 fn nonblocking_dispatch_with_partial_message_does_not_block() {
-    let (client, server) = scripted(|mut s| {
+    let (sent_first_tx, sent_first_rx) = mpsc::channel();
+    let (send_rest_tx, send_rest_rx) = mpsc::channel();
+    let (client, server) = scripted(move |mut s| {
         s.handshake();
         let bytes = Server::message(SERVER_ENABLE_SEAT, &[]);
         s.0.write_all(&bytes[..2]).unwrap();
-        thread::sleep(Duration::from_millis(60));
+        sent_first_tx.send(()).unwrap();
+        send_rest_rx.recv().unwrap();
         s.0.write_all(&bytes[2..]).unwrap();
     });
     let mut seat = Seat::from_stream(client).unwrap();
-    // Wait briefly so the first 2 bytes arrive, then check non-blocking dispatch
-    // returns Ok(0) immediately rather than blocking on the remaining 2 bytes.
-    thread::sleep(Duration::from_millis(15));
+    sent_first_rx.recv().unwrap();
+    // Only 2 bytes have been written; non-blocking dispatch must return Ok(0)
+    // immediately instead of blocking on the remaining 2 bytes.
     assert_eq!(seat.dispatch(Some(Duration::ZERO)).unwrap(), 0);
+    send_rest_tx.send(()).unwrap();
     assert_eq!(seat.dispatch(None).unwrap(), 1);
     assert_eq!(seat.next_event(), Some(Event::Enable));
     server.join().unwrap();
