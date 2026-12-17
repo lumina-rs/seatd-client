@@ -1,0 +1,6 @@
+# Allow panic-prone helpers in #[test] / #[cfg(test)] code while Cargo.toml
+# keeps them denied across the library, binaries, and examples.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

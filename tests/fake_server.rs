@@ -2,12 +2,6 @@
 //! passing and the ordering rules for unsolicited events.
 
 #![cfg(unix)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing
-)]
 
 use std::error::Error as _;
 use std::io::{self, IoSlice, Read, Write};

@@ -798,7 +798,6 @@ fn parse_seat_name(payload: &[u8]) -> Result<String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

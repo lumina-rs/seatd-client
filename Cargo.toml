@@ -13,6 +13,7 @@ exclude = [
     ".claude/",
     ".github/",
     "AGENTS.md",
+    "clippy.toml",
     "deny.toml",
 ]
 
@@ -31,7 +32,7 @@ missing_docs = "warn"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
-# Panic-free library rule: tests opt out locally with #[allow].
+# Panic-free library rule: tests opt out via clippy.toml.
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
