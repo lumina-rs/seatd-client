@@ -2,8 +2,15 @@
 //! passing and the ordering rules for unsolicited events.
 
 #![cfg(unix)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
-use std::io::{IoSlice, Read, Write};
+use std::error::Error as _;
+use std::io::{self, IoSlice, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::thread;
@@ -11,7 +18,7 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
-use seatd_client::{DeviceId, Error, Event, Seat};
+use seatd_client::{Error, Event, Seat};
 
 const SERVER: u16 = 1 << 15;
 const CLIENT_OPEN_SEAT: u16 = 1;
@@ -49,11 +56,14 @@ impl Server {
     }
 
     fn send_with_fd(&mut self, opcode: u16, payload: &[u8], fd: &impl AsFd) {
+        self.send_with_fds(opcode, payload, &[fd.as_fd()]);
+    }
+
+    fn send_with_fds(&mut self, opcode: u16, payload: &[u8], fds: &[std::os::fd::BorrowedFd<'_>]) {
         let bytes = Self::message(opcode, payload);
-        let mut space = [std::mem::MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut space = [std::mem::MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(4))];
         let mut control = SendAncillaryBuffer::new(&mut space);
-        let fds = [fd.as_fd()];
-        assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
+        assert!(control.push(SendAncillaryMessage::ScmRights(fds)));
         let sent = rustix::net::sendmsg(
             &self.0,
             &[IoSlice::new(&bytes)],
@@ -79,10 +89,14 @@ impl Server {
         assert_eq!(self.recv(), (opcode, payload.to_vec()));
     }
 
-    fn seat_opened(&mut self, name: &[u8]) {
+    fn seat_opened_bytes(name: &[u8]) -> Vec<u8> {
         let mut payload = u16::try_from(name.len()).unwrap().to_ne_bytes().to_vec();
         payload.extend_from_slice(name);
-        self.send(SERVER_SEAT_OPENED, &payload);
+        Self::message(SERVER_SEAT_OPENED, &payload)
+    }
+
+    fn seat_opened(&mut self, name: &[u8]) {
+        self.0.write_all(&Self::seat_opened_bytes(name)).unwrap();
     }
 
     /// The handshake every script starts with.
@@ -138,7 +152,11 @@ fn refused_seat_is_the_servers_errno() {
         s.send(SERVER_ERROR, &Errno::ACCESS.raw_os_error().to_ne_bytes());
     });
     match Seat::from_stream(client) {
-        Err(Error::Seatd(errno)) => assert_eq!(errno, Errno::ACCESS),
+        Err(ref err @ Error::Seatd(ref io_err)) => {
+            assert_eq!(io_err.raw_os_error(), Some(Errno::ACCESS.raw_os_error()));
+            assert_eq!(io_err.kind(), io::ErrorKind::PermissionDenied);
+            assert!(err.source().is_some());
+        }
         other => panic!("expected a seatd error, got {other:?}"),
     }
     server.join().unwrap();
@@ -151,13 +169,21 @@ fn open_device_sends_the_nul_counted_path_and_receives_the_fd() {
         s.handshake();
         s.expect(CLIENT_OPEN_DEVICE, &open_device_payload("/dev/dri/card0"));
         s.send_with_fd(SERVER_DEVICE_OPENED, &7i32.to_ne_bytes(), &theirs);
-        drop(theirs);
+        // Keep the server's copy open until CLOSE_DEVICE (matching real seatd,
+        // and avoiding macOS XNU's unp_gc flushing an AF_UNIX fd closed while
+        // in flight over SCM_RIGHTS under concurrent tests).
         s.expect(CLIENT_CLOSE_DEVICE, &7i32.to_ne_bytes());
+        drop(theirs);
         s.send(SERVER_DEVICE_CLOSED, &[]);
     });
     let mut seat = Seat::from_stream(client).unwrap();
     let (id, fd) = seat.open_device("/dev/dri/card0").unwrap();
-    assert_eq!(id, DeviceId(7));
+    assert_eq!(id.as_raw(), 7);
+    assert_eq!(id.to_string(), "7");
+
+    // Received descriptor must always have FD_CLOEXEC set.
+    let flags = rustix::io::fcntl_getfd(&fd).unwrap();
+    assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
 
     // The descriptor is the far end of `mine`: bytes cross it.
     let mut received = UnixStream::from(fd);
@@ -179,16 +205,24 @@ fn open_device_refused_by_the_server() {
     });
     let mut seat = Seat::from_stream(client).unwrap();
     match seat.open_device("/etc/shadow") {
-        Err(Error::Seatd(errno)) => assert_eq!(errno, Errno::PERM),
+        Err(Error::Seatd(io_err)) => {
+            assert_eq!(io_err.raw_os_error(), Some(Errno::PERM.raw_os_error()));
+            assert_eq!(io_err.kind(), io::ErrorKind::PermissionDenied);
+        }
         other => panic!("expected EPERM, got {other:?}"),
     }
     server.join().unwrap();
 }
 
 #[test]
-fn overlong_path_is_refused_locally() {
+fn invalid_paths_are_refused_locally() {
     let (client, server) = scripted(|mut s| s.handshake());
     let mut seat = Seat::from_stream(client).unwrap();
+    assert!(matches!(seat.open_device(""), Err(Error::InvalidPath)));
+    assert!(matches!(
+        seat.open_device("/dev/dri\0card0"),
+        Err(Error::InvalidPath)
+    ));
     let long = format!("/dev/{}", "x".repeat(300));
     assert!(matches!(seat.open_device(&long), Err(Error::InvalidPath)));
     // Exactly 256 with the NUL is the limit; 255 characters pass validation.
@@ -219,7 +253,7 @@ fn events_between_request_and_reply_are_queued_and_the_fd_is_woken() {
     });
     let mut seat = Seat::from_stream(client).unwrap();
     let (id, _fd) = seat.open_device("/dev/input/event0").unwrap();
-    assert_eq!(id, DeviceId(3));
+    assert_eq!(id.as_raw(), 3);
     assert!(seat.has_events());
     assert_eq!(seat.next_event(), Some(Event::Disable));
     assert_eq!(seat.next_event(), None);
@@ -231,6 +265,48 @@ fn events_between_request_and_reply_are_queued_and_the_fd_is_woken() {
     seat.disable_seat().unwrap();
     assert_eq!(seat.dispatch(None).unwrap(), 1);
     assert_eq!(seat.next_event(), Some(Event::Enable));
+    server.join().unwrap();
+}
+
+#[test]
+fn event_piggybacked_behind_reply_wakes_pollers() {
+    let (client, server) = scripted(|mut s| {
+        s.expect(CLIENT_OPEN_SEAT, &[]);
+        // Real seatd commonly writes SEAT_OPENED and ENABLE_SEAT back-to-back.
+        let mut combined = Server::seat_opened_bytes(b"seat0\0");
+        combined.extend(Server::message(SERVER_ENABLE_SEAT, &[]));
+        s.0.write_all(&combined).unwrap();
+        // Because both arrived in one read, the client must send PING so a
+        // poll-driven caller wakes up to dispatch ENABLE_SEAT.
+        s.expect(CLIENT_PING, &[]);
+        s.send(SERVER_PONG, &[]);
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    let mut fds = [rustix::event::PollFd::new(
+        &seat,
+        rustix::event::PollFlags::IN,
+    )];
+    let timeout = rustix::event::Timespec {
+        tv_sec: 2,
+        tv_nsec: 0,
+    };
+    assert_eq!(rustix::event::poll(&mut fds, Some(&timeout)).unwrap(), 1);
+    assert_eq!(seat.dispatch(Some(Duration::ZERO)).unwrap(), 1);
+    assert_eq!(seat.next_event(), Some(Event::Enable));
+    server.join().unwrap();
+}
+
+#[test]
+fn close_with_queued_events_does_not_ping_closed_socket() {
+    let (client, server) = scripted(|mut s| {
+        s.handshake();
+        s.expect(CLIENT_CLOSE_SEAT, &[]);
+        s.send(SERVER_DISABLE_SEAT, &[]);
+        s.send(SERVER_SEAT_CLOSED, &[]);
+        // Server closes immediately after confirming close (as seatd does).
+    });
+    let seat = Seat::from_stream(client).unwrap();
+    seat.close().unwrap();
     server.join().unwrap();
 }
 
@@ -262,6 +338,36 @@ fn several_events_in_one_read_are_all_queued() {
     assert_eq!(seat.next_event(), Some(Event::Disable));
     assert_eq!(seat.next_event(), Some(Event::Enable));
     assert_eq!(seat.next_event(), Some(Event::Disable));
+    server.join().unwrap();
+}
+
+#[test]
+fn burst_larger_than_recv_chunk_is_drained_completely() {
+    const COUNT: usize = 400; // 1600 bytes > 1024-byte RECV_CHUNK
+    let (client, server) = scripted(|mut s| {
+        s.handshake();
+        let mut burst = Vec::with_capacity(COUNT * 4);
+        for i in 0..COUNT {
+            let op = if i % 2 == 0 {
+                SERVER_ENABLE_SEAT
+            } else {
+                SERVER_DISABLE_SEAT
+            };
+            burst.extend(Server::message(op, &[]));
+        }
+        s.0.write_all(&burst).unwrap();
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    assert_eq!(seat.dispatch(None).unwrap(), COUNT);
+    for i in 0..COUNT {
+        let expected = if i % 2 == 0 {
+            Event::Enable
+        } else {
+            Event::Disable
+        };
+        assert_eq!(seat.next_event(), Some(expected));
+    }
+    assert_eq!(seat.next_event(), None);
     server.join().unwrap();
 }
 
@@ -301,6 +407,78 @@ fn wrong_reply_opcode_is_a_protocol_error() {
 }
 
 #[test]
+fn oversized_or_unknown_header_is_rejected_without_waiting_for_payload() {
+    let (client, server) = scripted(|mut s| {
+        s.handshake();
+        // Send ONLY the 4-byte header claiming 65535 bytes of payload on an
+        // event that must have size 0, then stay silent until client drops.
+        let mut header = Vec::new();
+        header.extend_from_slice(&SERVER_ENABLE_SEAT.to_ne_bytes());
+        header.extend_from_slice(&u16::MAX.to_ne_bytes());
+        s.0.write_all(&header).unwrap();
+        let _ = s.0.read(&mut [0u8; 1]);
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    assert!(matches!(
+        seat.dispatch(Some(Duration::from_secs(2))),
+        Err(Error::Protocol(_))
+    ));
+    drop(seat);
+    server.join().unwrap();
+}
+
+#[test]
+fn unexpected_fd_is_rejected_and_not_leaked() {
+    let (extra, _keep) = UnixStream::pair().unwrap();
+    let (client, server) = scripted(move |mut s| {
+        s.handshake();
+        s.send_with_fd(SERVER_ENABLE_SEAT, &[], &extra);
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    assert!(matches!(seat.dispatch(None), Err(Error::Protocol(_))));
+    server.join().unwrap();
+}
+
+#[test]
+fn extra_fd_on_open_device_is_rejected() {
+    let (fd1, _k1) = UnixStream::pair().unwrap();
+    let (fd2, _k2) = UnixStream::pair().unwrap();
+    let (client, server) = scripted(move |mut s| {
+        s.handshake();
+        s.expect(CLIENT_OPEN_DEVICE, &open_device_payload("/dev/dri/card0"));
+        s.send_with_fds(
+            SERVER_DEVICE_OPENED,
+            &1i32.to_ne_bytes(),
+            &[fd1.as_fd(), fd2.as_fd()],
+        );
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    assert!(matches!(
+        seat.open_device("/dev/dri/card0"),
+        Err(Error::Protocol(_))
+    ));
+    server.join().unwrap();
+}
+
+#[test]
+fn event_flood_is_bounded() {
+    let (client, server) = scripted(|mut s| {
+        s.handshake();
+        s.expect(CLIENT_SWITCH_SESSION, &1i32.to_ne_bytes());
+        let msg = Server::message(SERVER_ENABLE_SEAT, &[]);
+        for _ in 0..2000 {
+            if s.0.write_all(&msg).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    assert!(matches!(seat.switch_session(1), Err(Error::Protocol(_))));
+    drop(seat);
+    server.join().unwrap();
+}
+
+#[test]
 fn server_hangup_is_disconnected() {
     let (client, server) = scripted(|mut s| {
         s.handshake();
@@ -329,6 +507,21 @@ fn a_split_message_is_reassembled() {
 }
 
 #[test]
+fn a_split_event_in_blocking_dispatch_is_reassembled() {
+    let (client, server) = scripted(|mut s| {
+        s.handshake();
+        let bytes = Server::message(SERVER_ENABLE_SEAT, &[]);
+        s.0.write_all(&bytes[..2]).unwrap();
+        thread::sleep(Duration::from_millis(30));
+        s.0.write_all(&bytes[2..]).unwrap();
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    assert_eq!(seat.dispatch(None).unwrap(), 1);
+    assert_eq!(seat.next_event(), Some(Event::Enable));
+    server.join().unwrap();
+}
+
+#[test]
 fn seat_is_pollable_by_fd() {
     let (client, server) = scripted(|mut s| {
         s.handshake();
@@ -344,4 +537,51 @@ fn seat_is_pollable_by_fd() {
     assert_eq!(seat.dispatch(Some(Duration::ZERO)).unwrap(), 1);
     assert_eq!(seat.next_event(), Some(Event::Enable));
     server.join().unwrap();
+}
+
+#[test]
+fn max_length_255_byte_path_is_accepted() {
+    let path = format!("/dev/{}", "a".repeat(250));
+    assert_eq!(path.len(), 255);
+    let expected = open_device_payload(&path);
+    assert_eq!(expected.len(), 2 + 256);
+
+    let (theirs, _mine) = UnixStream::pair().unwrap();
+    let (client, server) = scripted(move |mut s| {
+        s.handshake();
+        s.expect(CLIENT_OPEN_DEVICE, &expected);
+        s.send_with_fd(SERVER_DEVICE_OPENED, &42i32.to_ne_bytes(), &theirs);
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    let (id, _fd) = seat.open_device(&path).unwrap();
+    assert_eq!(id.as_raw(), 42);
+    server.join().unwrap();
+}
+
+#[test]
+fn nonblocking_dispatch_with_partial_message_does_not_block() {
+    let (client, server) = scripted(|mut s| {
+        s.handshake();
+        let bytes = Server::message(SERVER_ENABLE_SEAT, &[]);
+        s.0.write_all(&bytes[..2]).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        s.0.write_all(&bytes[2..]).unwrap();
+    });
+    let mut seat = Seat::from_stream(client).unwrap();
+    // Wait briefly so the first 2 bytes arrive, then check non-blocking dispatch
+    // returns Ok(0) immediately rather than blocking on the remaining 2 bytes.
+    thread::sleep(Duration::from_millis(15));
+    assert_eq!(seat.dispatch(Some(Duration::ZERO)).unwrap(), 0);
+    assert_eq!(seat.dispatch(None).unwrap(), 1);
+    assert_eq!(seat.next_event(), Some(Event::Enable));
+    server.join().unwrap();
+}
+
+#[test]
+fn public_types_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync + Unpin>() {}
+    assert_send_sync::<Seat>();
+    assert_send_sync::<seatd_client::DeviceId>();
+    assert_send_sync::<Event>();
+    assert_send_sync::<Error>();
 }

@@ -9,6 +9,8 @@
 pub(crate) const MAX_PATH_LEN: usize = 256;
 /// Longest seat name the server sends, counting the NUL.
 pub(crate) const MAX_SEAT_LEN: usize = 64;
+/// Largest valid server payload: `SEAT_OPENED` (`u16 len` + `MAX_SEAT_LEN`).
+pub(crate) const MAX_SERVER_PAYLOAD_LEN: usize = 2 + MAX_SEAT_LEN;
 
 pub(crate) const HEADER_LEN: usize = 4;
 
@@ -43,10 +45,12 @@ pub(crate) struct Header {
 impl Header {
     /// Decodes the first four bytes of `bytes`, or `None` if fewer arrived.
     pub(crate) fn peek(bytes: &[u8]) -> Option<Self> {
-        let head = bytes.get(..HEADER_LEN)?;
+        let [o0, o1, s0, s1, ..] = *bytes else {
+            return None;
+        };
         Some(Self {
-            opcode: u16::from_ne_bytes([head[0], head[1]]),
-            size: u16::from_ne_bytes([head[2], head[3]]),
+            opcode: u16::from_ne_bytes([o0, o1]),
+            size: u16::from_ne_bytes([s0, s1]),
         })
     }
 
@@ -55,27 +59,86 @@ impl Header {
         let [s0, s1] = self.size.to_ne_bytes();
         [o0, o1, s0, s1]
     }
+
+    /// Validates a server message header as soon as its 4 bytes arrive, before
+    /// buffering `self.size` bytes of payload.
+    pub(crate) fn validate_server(self) -> Result<(), &'static str> {
+        match self.opcode {
+            SERVER_SEAT_OPENED => {
+                if usize::from(self.size) > MAX_SERVER_PAYLOAD_LEN {
+                    return Err("SEAT_OPENED payload is too large");
+                }
+            }
+            SERVER_SEAT_CLOSED => {
+                if self.size != 0 {
+                    return Err("SEAT_CLOSED carries a payload");
+                }
+            }
+            SERVER_DEVICE_OPENED => {
+                if self.size != 4 {
+                    return Err("DEVICE_OPENED payload is not one int");
+                }
+            }
+            SERVER_DEVICE_CLOSED => {
+                if self.size != 0 {
+                    return Err("DEVICE_CLOSED carries a payload");
+                }
+            }
+            SERVER_DISABLE_SEAT | SERVER_ENABLE_SEAT => {
+                if self.size != 0 {
+                    return Err("seat event carries a payload");
+                }
+            }
+            SERVER_PONG => {
+                if self.size != 0 {
+                    return Err("PONG carries a payload");
+                }
+            }
+            SERVER_SESSION_SWITCHED => {
+                if self.size != 0 {
+                    return Err("SESSION_SWITCHED carries a payload");
+                }
+            }
+            SERVER_SEAT_DISABLED => {
+                if self.size != 0 {
+                    return Err("SEAT_DISABLED carries a payload");
+                }
+            }
+            SERVER_ERROR => {
+                if self.size != 4 {
+                    return Err("ERROR payload is not one int");
+                }
+            }
+            _ => return Err("unknown server opcode"),
+        }
+        Ok(())
+    }
 }
 
-/// A whole outgoing message: header plus payload.
-pub(crate) fn message(opcode: u16, payload: &[u8]) -> Vec<u8> {
-    let size = u16::try_from(payload.len()).expect("payload length is validated before encoding");
+/// Encodes a whole outgoing message: header plus payload. Returns `None` if
+/// `payload` does not fit in a 16-bit wire length.
+pub(crate) fn encode_message(opcode: u16, payload: &[u8]) -> Option<Vec<u8>> {
+    let size = u16::try_from(payload.len()).ok()?;
     let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
     out.extend_from_slice(&Header { opcode, size }.encode());
     out.extend_from_slice(payload);
-    out
+    Some(out)
 }
 
 /// Reads a native-endian `i32` from the start of `bytes`.
 pub(crate) fn read_i32(bytes: &[u8]) -> Option<i32> {
-    let b = bytes.get(..4)?;
-    Some(i32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+    let [b0, b1, b2, b3, ..] = *bytes else {
+        return None;
+    };
+    Some(i32::from_ne_bytes([b0, b1, b2, b3]))
 }
 
 /// Reads a native-endian `u16` from the start of `bytes`.
 pub(crate) fn read_u16(bytes: &[u8]) -> Option<u16> {
-    let b = bytes.get(..2)?;
-    Some(u16::from_ne_bytes([b[0], b[1]]))
+    let [b0, b1, ..] = *bytes else {
+        return None;
+    };
+    Some(u16::from_ne_bytes([b0, b1]))
 }
 
 #[cfg(test)]
@@ -97,5 +160,65 @@ mod tests {
         assert_eq!(SERVER_ERROR, 0x7FFF + (1 << 15));
         assert_eq!(SERVER_SEAT_DISABLED, 9 + (1 << 15));
         assert_eq!(CLIENT_PING, 7);
+    }
+
+    #[test]
+    fn header_validation_rejects_bad_sizes_and_opcodes() {
+        assert!(
+            Header {
+                opcode: SERVER_ENABLE_SEAT,
+                size: 0
+            }
+            .validate_server()
+            .is_ok()
+        );
+        assert!(
+            Header {
+                opcode: SERVER_ENABLE_SEAT,
+                size: 1
+            }
+            .validate_server()
+            .is_err()
+        );
+        assert!(
+            Header {
+                opcode: SERVER_SEAT_OPENED,
+                size: 66
+            }
+            .validate_server()
+            .is_ok()
+        );
+        assert!(
+            Header {
+                opcode: SERVER_SEAT_OPENED,
+                size: 67
+            }
+            .validate_server()
+            .is_err()
+        );
+        assert!(
+            Header {
+                opcode: SERVER_ERROR,
+                size: 4
+            }
+            .validate_server()
+            .is_ok()
+        );
+        assert!(
+            Header {
+                opcode: SERVER_ERROR,
+                size: 0
+            }
+            .validate_server()
+            .is_err()
+        );
+        assert!(
+            Header {
+                opcode: 0x1234,
+                size: 0
+            }
+            .validate_server()
+            .is_err()
+        );
     }
 }

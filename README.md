@@ -30,6 +30,7 @@ loop {
                 /* stop touching devices, then acknowledge */
                 seat.disable_seat()?;
             }
+            _ => {}
         }
     }
 }

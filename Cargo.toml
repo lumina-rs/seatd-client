@@ -8,10 +8,19 @@ repository = "https://github.com/lumina-rs/seatd-client"
 description = "A pure-Rust client for seatd's seat-management protocol: open a seat, take device fds, follow session switches. No C library, no unsafe."
 keywords = ["seatd", "libseat", "drm", "evdev", "seat"]
 categories = ["os::unix-apis", "api-bindings"]
-exclude = [".github/"]
+# Keep CI, agent instructions, and supply-chain config out of the crates.io tarball.
+exclude = [
+    ".claude/",
+    ".github/",
+    "AGENTS.md",
+    "deny.toml",
+]
+
+[package.metadata.docs.rs]
+default-target = "x86_64-unknown-linux-gnu"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", default-features = false, features = ["std", "net", "event"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "net", "event"] }
 
 [lints.rust]
 # The whole protocol is byte parsing over a Unix socket; rustix hands over
@@ -20,5 +29,13 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 
 [lints.clippy]
-all = "warn"
-pedantic = "warn"
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Panic-free library rule: tests opt out locally with #[allow].
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"

@@ -15,6 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       # cache-on-failure: the save step is skipped by default when a job
       # fails, so a cold build that then trips a lint is thrown away and the
       # next push starts cold again. Every step after the build can fail.
@@ -25,6 +27,18 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo check --all-targets
 
   security:
     runs-on: ubuntu-latest
@@ -40,6 +54,4 @@ jobs:
         with:
           tool: cargo-deny,cargo-audit
       - run: cargo deny check
-      # Separate --db: cargo-audit's git can't reuse the advisory-db clone
-      # cargo-deny (gix) just made at the shared default path.
-      - run: cargo audit --db "$RUNNER_TEMP/advisory-db"
+      - run: cargo audit

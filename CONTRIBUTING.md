@@ -60,9 +60,10 @@ still deadlock against a real server.
   target. Fds arrive as `OwnedFd` through rustix's safe `recvmsg`. A
   dependency that expands `unsafe` from a macro is reviewed, not trusted to
   the lint.
-- **No panics in library paths.** A malformed message from the server is
-  input, not a bug in the caller — return `Error::Protocol`. Panics belong
-  in tests.
+- **No panics in library paths.** `unwrap_used`, `expect_used`, `panic`, and
+  `indexing_slicing` are denied in `Cargo.toml`. A malformed message from the
+  server is input, not a bug in the caller — return `Error::Protocol`. Panics
+  belong in tests.
 - **No C dependencies.** Not linking `libseat` is the reason this crate
   exists.
 - **Document public items.** The library is consumed by people who will only
@@ -76,7 +77,7 @@ still deadlock against a real server.
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-cargo doc --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo deny check
 ```
 

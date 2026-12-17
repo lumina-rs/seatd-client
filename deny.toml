@@ -1,6 +1,7 @@
+# No db-path here: cargo-deny defaults to ~/.cargo/advisory-dbs, and pointing
+# it at ~/.cargo/advisory-db instead collides with cargo-audit, which owns that
+# directory and refuses to run against a clone it did not make.
 [advisories]
-db-path = "~/.cargo/advisory-db"
-db-urls = ["https://github.com/rustsec/advisory-db"]
 # cargo-deny 0.15+ schema: vulnerable and unlicensed crates are errors by
 # default; `unmaintained` scopes which crates get the lint. Direct deps
 # only — transitive unmaintained crates aren't actionable here.
@@ -13,10 +14,6 @@ allow = [
     "MIT",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "ISC",
-    "Unicode-3.0",
 ]
 
 [bans]
