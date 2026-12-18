@@ -15,6 +15,13 @@ chooses between this crate and a logind client at startup.
 
 ## Use
 
+Requires **Rust 1.85+** (Edition 2024). The crate is Unix-only (`#![cfg(unix)]`; empty on non-Unix targets):
+
+```toml
+[dependencies]
+seatd-client = "0.1"
+```
+
 ```rust,no_run
 use seatd_client::{Event, Seat};
 
@@ -53,6 +60,10 @@ Two rules the protocol imposes, which the API keeps visible:
 Written against seatd's `protocol.h` and `libseat/backend/seatd.c` as of
 2026-09-21, tested against a scripted server over a socketpair. Not yet run
 against a live seatd.
+
+## Contributing
+
+Bug reports and feature requests are welcome — open an [issue](https://github.com/lumina-rs/seatd-client/issues) or see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## AI built, human stewarded
 
