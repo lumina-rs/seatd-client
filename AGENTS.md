@@ -60,3 +60,8 @@ on non-Unix targets compiles an empty crate.
 No `Co-Authored-By:` or `Claude-Session:` trailers on commits in this repo. A
 session URL is account-scoped metadata that does not belong in a public
 history. Write the message as the author of the change.
+
+Keep `CHANGELOG.md` `## [Unreleased]` current: every user-visible feature, fix,
+or breaking change gets a bullet under `## [Unreleased]` (`### Breaking`,
+`### Added`, `### Changed`, or `### Fixed`) in the same commit. Skip purely
+internal chores, CI tweaks, and refactors.

@@ -85,6 +85,10 @@ The suite is scripted-server only. A change to the wire format or the
 request/reply loop should also be tried against a live seatd on a TTY; say in
 the PR whether it was.
 
+You don't need to edit `CHANGELOG.md` in your PR (concurrent PRs conflict on it);
+summarize any user-visible change in your PR description and a maintainer will
+update `## [Unreleased]` on merge.
+
 ## Reporting Vulnerabilities
 
 If you find a security issue, please report it privately via GitHub Security
