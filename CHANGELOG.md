@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-17
 
 ### Added
 - Pure-Rust client for seatd's seat-management protocol (`Seat`, `DeviceId`, `Event`, `Error`, `Result`) with `#![forbid(unsafe_code)]`, panic-free library lints, and zero third-party types in the public API.
